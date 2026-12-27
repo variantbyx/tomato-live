@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pool } from './pool.js';
@@ -6,6 +7,14 @@ import { logger } from '../lib/logger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function resolveMigrationsDir(): string {
+  const primary = path.join(__dirname, 'migrations');
+  if (existsSync(primary)) return primary;
+  const fallback = path.resolve(process.cwd(), 'src', 'db', 'migrations');
+  if (existsSync(fallback)) return fallback;
+  throw new Error(`Migrations directory not found. Checked: ${primary} and ${fallback}`);
+}
 
 export async function runMigrations(): Promise<void> {
   await pool.query(`
@@ -15,7 +24,7 @@ export async function runMigrations(): Promise<void> {
     )
   `);
 
-  const migrationsDir = path.join(__dirname, 'migrations');
+  const migrationsDir = resolveMigrationsDir();
   const files = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
 
   for (const file of files) {
@@ -49,6 +58,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
       process.exit(0);
     })
     .catch(async (err) => {
+      console.error('Migration failed:', err);
       logger.error({ err }, 'Migration failed');
       await pool.end();
       process.exit(1);

@@ -1,28 +1,74 @@
-import { Redis } from 'ioredis';
+import { Redis, type RedisOptions } from 'ioredis';
 import { EventEmitter } from 'node:events';
 import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 
-export const redis = new Redis(env.REDIS_URL, {
-  maxRetriesPerRequest: 3,
-  enableReadyCheck: true,
-  lazyConnect: true,
-});
+export function buildRedisOptions(rawUrl: string, overrides: RedisOptions = {}): RedisOptions {
+  const useTls = rawUrl.trim().toLowerCase().startsWith('rediss://');
+  let servername: string | undefined;
+
+  if (useTls) {
+    try {
+      servername = new URL(rawUrl).hostname || undefined;
+    } catch {
+      servername = undefined;
+    }
+  }
+
+  return {
+    ...overrides,
+    ...(useTls ? { tls: servername ? { servername } : {} } : {}),
+  };
+}
+
+export const redisConfigSummary = (() => {
+  try {
+    const u = new URL(env.REDIS_URL);
+    return {
+      protocol: u.protocol.replace(/:$/, ''),
+      host: u.hostname,
+      port: u.port || (u.protocol === 'rediss:' ? '6380' : '6379'),
+      tlsEnabled: u.protocol === 'rediss:',
+    };
+  } catch {
+    return {
+      protocol: 'invalid',
+      host: 'invalid',
+      port: 'invalid',
+      tlsEnabled: env.REDIS_URL.startsWith('rediss://'),
+    };
+  }
+})();
+
+export const redis = new Redis(
+  env.REDIS_URL,
+  buildRedisOptions(env.REDIS_URL, {
+    maxRetriesPerRequest: 3,
+    enableReadyCheck: true,
+    lazyConnect: true,
+  }),
+);
 
 // Separate connection dedicated to BullMQ (requires maxRetriesPerRequest: null)
 export function createBullMqConnection(): Redis {
-  return new Redis(env.REDIS_URL, {
-    maxRetriesPerRequest: null,
-    enableReadyCheck: false,
-  });
+  return new Redis(
+    env.REDIS_URL,
+    buildRedisOptions(env.REDIS_URL, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: false,
+    }),
+  );
 }
 
 // Single multiplexed subscriber connection so 1000 SSE clients share 1 Redis socket.
-const subClient = new Redis(env.REDIS_URL, {
-  maxRetriesPerRequest: null,
-  enableReadyCheck: true,
-  lazyConnect: true,
-});
+const subClient = new Redis(
+  env.REDIS_URL,
+  buildRedisOptions(env.REDIS_URL, {
+    maxRetriesPerRequest: null,
+    enableReadyCheck: true,
+    lazyConnect: true,
+  }),
+);
 
 const channelEmitter = new EventEmitter();
 channelEmitter.setMaxListeners(0);

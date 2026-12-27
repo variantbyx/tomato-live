@@ -5,6 +5,8 @@ import { estimateOrderEta, haversineDistanceKm } from '../src/lib/geo.js';
 import { findCompatibleBatchOrder, scoreCandidateRider } from '../src/modules/dispatch/scoring.js';
 import { classifyDelayReason, type OrderFacts } from '../src/modules/support/tools.js';
 import { buildGroundedFallbackAnswer } from '../src/modules/support/routes.js';
+import { buildPgPoolConfig } from '../src/db/pool.js';
+import { buildRedisOptions } from '../src/redis/client.js';
 
 describe('Order State Machine', () => {
   it('allows legal lifecycle transitions', () => {
@@ -223,5 +225,42 @@ describe('Grounded AI Support Delay Classifier', () => {
 
     const offlineRider = classifyDelayReason(baseFacts({ rider_id: 'r1', rider_online: false }));
     expect(offlineRider.code).toBe('RIDER_OFFLINE');
+  });
+});
+
+describe('Managed Cloud DB/Redis Config Helpers', () => {
+  it('keeps local Postgres URL non-TLS', () => {
+    const parsed = buildPgPoolConfig('postgres://tomato:tomato@localhost:5432/tomato_live');
+    expect(parsed.config.ssl).toBeUndefined();
+    expect(parsed.summary.sslEnabled).toBe(false);
+    expect(parsed.summary.channelBindingStripped).toBe(false);
+  });
+
+  it('enables safe SSL and strips channel_binding for Neon Postgres URLs', () => {
+    const parsed = buildPgPoolConfig(
+      'postgresql://user:pass@ep-cool-123.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require',
+    );
+    expect(parsed.config.ssl).toEqual({ rejectUnauthorized: false });
+    expect(parsed.summary.sslEnabled).toBe(true);
+    expect(parsed.summary.channelBindingStripped).toBe(true);
+    expect(parsed.config.connectionString).not.toContain('channel_binding');
+    expect(parsed.config.connectionString).not.toContain('sslmode');
+  });
+
+  it('preserves strict CA verification for sslmode=verify-full', () => {
+    const parsed = buildPgPoolConfig('postgresql://user:pass@db.example.com/app?sslmode=verify-full');
+    expect(parsed.config.ssl).toEqual({ rejectUnauthorized: true });
+  });
+
+  it('enables TLS with SNI only for rediss:// URLs', () => {
+    const local = buildRedisOptions('redis://localhost:6379', { maxRetriesPerRequest: null });
+    expect(local.tls).toBeUndefined();
+    expect(local.maxRetriesPerRequest).toBeNull();
+
+    const upstash = buildRedisOptions('rediss://default:token@ample-cat-12345.upstash.io:6379', {
+      maxRetriesPerRequest: null,
+    });
+    expect(upstash.tls).toEqual({ servername: 'ample-cat-12345.upstash.io' });
+    expect(upstash.maxRetriesPerRequest).toBeNull();
   });
 });
